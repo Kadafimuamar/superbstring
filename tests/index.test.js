@@ -406,6 +406,90 @@ test("chunkText chunks by character length and prefers whitespace boundaries", (
   assert.deepEqual(superbString.chunkText("abcdef", 4, 10), ["abcd", "bcde", "cdef"]);
 });
 
+test("chunkText rejects invalid lengths instead of hanging", () => {
+  for (const value of [undefined, null, NaN, "abc", "10", {}]) {
+    assert.throws(() => superbString.chunkText("hello", value), TypeError);
+  }
+  assert.deepEqual(superbString.chunkText("hello", 0.5), []);
+  assert.deepEqual(superbString.chunkText("hello", -1), []);
+  assert.deepEqual(superbString.chunkText("abcde", 2.9), ["ab", "cd", "e"]);
+  assert.deepEqual(superbString.chunkText("one two", Infinity), ["one two"]);
+  assert.deepEqual(superbString.chunkText("abcdef", 4, NaN), ["abcd", "ef"]);
+});
+
+test("chunkText overlaps on word boundaries", () => {
+  assert.deepEqual(superbString.chunkText("hello wonderful world", 10, 4), ["hello", "wonderful", "world"]);
+  assert.deepEqual(superbString.chunkText("one two three four", 9, 4), ["one two", "two three", "four"]);
+  assert.deepEqual(superbString.chunkText("aaa bbb ccccccccc", 10, 5), ["aaa bbb", "ccccccccc"]);
+});
+
+test("chunkText and truncate never split a surrogate pair", () => {
+  const wave = "\u{1F44B}";
+  assert.equal(superbString.truncate(wave + wave, 1), "");
+  assert.equal(superbString.truncate(wave + wave, 2), wave);
+  assert.equal(superbString.truncate(wave + wave, 3), wave);
+  assert.deepEqual(superbString.chunkText(wave.repeat(3), 3), [wave, wave, wave]);
+  assert.deepEqual(superbString.chunkText(wave.repeat(3), 3, 1), [wave, wave, wave]);
+  assert.deepEqual(superbString.chunkText(wave.repeat(2), 1), [wave, wave]);
+});
+
+test("chunkText keeps its limits for many inputs", () => {
+  const inputs = [
+    "The quick brown fox jumps over the lazy dog. ".repeat(5),
+    "  lead\n\nand   trail \t ",
+    "\u{1F44B}a \u{1F680}\u{1F680}\u{1F680} b".repeat(4),
+    "abcdefghijklmnopqrstuvwxyz",
+    "\u041F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440\r\n".repeat(4),
+  ];
+  // Counts a word as one token per three characters, like a rough tokenizer.
+  const tokens = (text) => (text.match(/\S{1,3}/g) || []).length;
+
+  for (const input of inputs) {
+    const words = input.match(/\S+/g);
+    for (let maxLength = 2; maxLength <= 30; maxLength++) {
+      for (const overlap of [0, 1, 5, maxLength]) {
+        for (const length of [undefined, tokens]) {
+          const chunks = superbString.chunkText(input, { maxLength, overlap, length });
+          for (const chunk of chunks) {
+            assert.ok((length ? length(chunk) : chunk.length) <= maxLength);
+            assert.equal(chunk, chunk.trim());
+            assert.doesNotThrow(() => encodeURIComponent(chunk));
+          }
+          if (overlap === 0) {
+            assert.equal(chunks.join("").replace(/\s/g, ""), words.join(""));
+          }
+          for (const word of words.filter((item) => item.length <= maxLength)) {
+            assert.ok(length || chunks.some((chunk) => chunk.includes(word)));
+          }
+        }
+      }
+    }
+  }
+});
+
+test("chunkText accepts a custom length function", () => {
+  const words = (text) => (text.match(/\S+/g) || []).length;
+  assert.deepEqual(
+    superbString.chunkText("one two three four five", { maxLength: 2, length: words }),
+    ["one two", "three four", "five"]
+  );
+  assert.deepEqual(
+    superbString.chunkText("one two three four", { maxLength: 2, overlap: 1, length: words }),
+    ["one two", "two three", "three four"]
+  );
+  assert.deepEqual(superbString.chunkText("one two three four", { maxLength: 7 }), ["one two", "three", "four"]);
+
+  let calls = 0;
+  superbString.chunkText("word ".repeat(10000), {
+    maxLength: 100,
+    length: (text) => {
+      calls++;
+      return words(text);
+    },
+  });
+  assert.ok(calls < 100 * 20, `expected few length calls, got ${calls}`);
+});
+
 test("extractCodeBlocks returns fenced markdown code blocks", () => {
   assert.deepEqual(
     superbString.extractCodeBlocks("```js\nconsole.log(1);\n```\ntext\n```\nraw\n```"),

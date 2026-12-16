@@ -545,8 +545,12 @@ const slugify = (str) => {
     return slugifiedStr;
 };
 exports.slugify = slugify;
+const splitsSurrogatePair = (str, index) => {
+    return (/[\uD800-\uDBFF]/.test(str.charAt(index - 1)) &&
+        /[\uDC00-\uDFFF]/.test(str.charAt(index)));
+};
 /**
- * Truncates a string to a specified length.
+ * Truncates a string to a specified length without splitting a surrogate pair.
  *
  * @param {string} str - The string to be truncated.
  * @param {number} length - The maximum length of the truncated string.
@@ -554,7 +558,9 @@ exports.slugify = slugify;
  */
 const truncate = (str, length) => {
     const truncatedStr = str.substring(0, length);
-    return truncatedStr;
+    return splitsSurrogatePair(str, truncatedStr.length)
+        ? truncatedStr.slice(0, -1)
+        : truncatedStr;
 };
 exports.truncate = truncate;
 /**
@@ -603,51 +609,151 @@ const splitIntoParagraphs = (str) => {
 };
 exports.splitIntoParagraphs = splitIntoParagraphs;
 /**
- * Splits text into character-length chunks, preferring whitespace breaks.
+ * Splits text into chunks, preferring whitespace breaks and never splitting a surrogate pair.
+ *
+ * A single character that is longer than `maxLength` is returned whole in its own chunk.
  *
  * @param {string} str - The input text.
- * @param {number} maxLength - Maximum chunk length.
- * @param {number} [overlap=0] - Number of characters to overlap between chunks.
+ * @param {number | ChunkTextOptions} maxLengthOrOptions - Maximum chunk length, or an options object.
+ * @param {number} [overlap=0] - Maximum overlap between chunks. Ignored when an options object is passed.
  * @returns {string[]} Text chunks.
+ * @throws {TypeError} When the maximum length is not a number.
  */
-const chunkText = (str, maxLength, overlap = 0) => {
-    if (maxLength <= 0 || str.length === 0) {
+const chunkText = (str, maxLengthOrOptions, overlap = 0) => {
+    const options = typeof maxLengthOrOptions === "object" && maxLengthOrOptions !== null
+        ? maxLengthOrOptions
+        : { maxLength: maxLengthOrOptions, overlap };
+    if (typeof options.maxLength !== "number" || Number.isNaN(options.maxLength)) {
+        throw new TypeError("chunkText: maxLength must be a number");
+    }
+    const measure = options.length;
+    const maxLength = Math.floor(options.maxLength);
+    const maxOverlap = Math.max(0, Math.min(Math.floor(options.overlap || 0), maxLength - 1));
+    if (maxLength <= 0) {
         return [];
     }
-    const safeOverlap = Math.max(0, Math.min(overlap, maxLength - 1));
-    const chunks = [];
-    if (safeOverlap > 0) {
-        const step = maxLength - safeOverlap;
-        for (let index = 0; index < str.length; index += step) {
-            const chunk = str.slice(index, index + maxLength).trim();
-            if (chunk.length > 0) {
-                chunks.push(chunk);
+    const isSpace = (index) => /\s/.test(str.charAt(index));
+    const fits = (from, to, limit) => measure ? measure(str.slice(from, to)) <= limit : to - from <= limit;
+    let textEnd = str.length;
+    while (textEnd > 0 && isSpace(textEnd - 1)) {
+        textEnd--;
+    }
+    const skipSpaces = (index) => {
+        while (index < textEnd && isSpace(index)) {
+            index++;
+        }
+        return index;
+    };
+    // Measuring can be slow, so search outwards from the size of the previous chunk.
+    let sizeGuess = Math.min(maxLength * 4, textEnd);
+    const findLongestFit = (from) => {
+        if (!measure) {
+            return Math.min(from + maxLength, textEnd);
+        }
+        let low = from;
+        let high = Math.min(from + sizeGuess, textEnd);
+        while (fits(from, high, maxLength)) {
+            if (high === textEnd) {
+                return textEnd;
             }
-            if (index + maxLength >= str.length) {
+            low = high;
+            high = Math.min(from + (high - from) * 2, textEnd);
+        }
+        while (high - low > 1) {
+            const middle = Math.floor((low + high) / 2);
+            if (fits(from, middle, maxLength)) {
+                low = middle;
+            }
+            else {
+                high = middle;
+            }
+        }
+        return low;
+    };
+    // Moves a cut back to the last whitespace, or off the middle of a surrogate pair.
+    const alignCut = (from, cut) => {
+        if (cut >= textEnd) {
+            return textEnd;
+        }
+        if (isSpace(cut)) {
+            while (isSpace(cut - 1)) {
+                cut--;
+            }
+            return cut;
+        }
+        let space = cut - 1;
+        while (space > from && !isSpace(space)) {
+            space--;
+        }
+        while (space > from && isSpace(space - 1)) {
+            space--;
+        }
+        if (space > from) {
+            return space;
+        }
+        const safeCut = splitsSurrogatePair(str, cut) ? cut - 1 : cut;
+        if (safeCut > from) {
+            return safeCut;
+        }
+        return from + (splitsSurrogatePair(str, from + 1) ? 2 : 1);
+    };
+    const findOverlapStart = (from, end) => {
+        let low = measure ? from : Math.max(from, end - maxOverlap);
+        let high = end;
+        while (measure && low < high) {
+            const middle = Math.floor((low + high) / 2);
+            if (fits(middle, end, maxOverlap)) {
+                high = middle;
+            }
+            else {
+                low = middle + 1;
+            }
+        }
+        let start = low;
+        if (start > from && !isSpace(start) && !isSpace(start - 1)) {
+            let wordStart = start;
+            while (wordStart < end && !isSpace(wordStart)) {
+                wordStart++;
+            }
+            // Inside one unbroken run of text there is no word boundary to prefer.
+            const endsMidWord = wordStart === end && end < textEnd && !isSpace(end);
+            if (!endsMidWord) {
+                start = wordStart;
+            }
+        }
+        if (splitsSurrogatePair(str, start)) {
+            start++;
+        }
+        return skipSpaces(start);
+    };
+    const chunks = [];
+    let start = skipSpaces(0);
+    let previousEnd = start;
+    while (start < textEnd) {
+        let end = alignCut(start, findLongestFit(start));
+        // Some tokenizers count a shorter text as longer, so check the final cut.
+        while (measure && !fits(start, end, maxLength)) {
+            const shorter = alignCut(start, end - 1);
+            if (shorter >= end) {
                 break;
             }
+            end = shorter;
         }
-        return chunks;
-    }
-    let remaining = str.trim();
-    while (remaining.length > 0) {
-        if (remaining.length <= maxLength) {
-            chunks.push(remaining);
+        if (end <= previousEnd && start < previousEnd) {
+            // The overlap left no room for new text, so continue without it.
+            start = skipSpaces(previousEnd);
+            continue;
+        }
+        chunks.push(str.slice(start, end));
+        sizeGuess = Math.max(1, end - start);
+        previousEnd = end;
+        if (end >= textEnd) {
             break;
         }
-        let splitAt = maxLength;
-        const nextChar = remaining.charAt(maxLength);
-        if (!/\s/.test(nextChar)) {
-            const whitespaceIndex = remaining.slice(0, maxLength + 1).search(/\s+\S*$/);
-            if (whitespaceIndex > 0) {
-                splitAt = whitespaceIndex;
-            }
+        start = maxOverlap > 0 ? findOverlapStart(start, end) : skipSpaces(end);
+        if (start >= end) {
+            start = skipSpaces(end);
         }
-        const chunk = remaining.slice(0, splitAt).trim();
-        if (chunk.length > 0) {
-            chunks.push(chunk);
-        }
-        remaining = remaining.slice(splitAt).trim();
     }
     return chunks;
 };
