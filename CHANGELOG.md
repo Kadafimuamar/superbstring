@@ -6,6 +6,14 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+### Added
+
+- ES module build alongside CommonJS, so bundlers can remove unused functions.
+
+### Compatibility
+
+- An `exports` map was added. `superbstring`, `superbstring/dist/index.js`, and `superbstring/package.json` are the supported import paths.
+
 ## [2.6.0]
 
 ### Added
