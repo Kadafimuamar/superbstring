@@ -263,6 +263,8 @@ export declare const stripHtml: (str: string) => string;
 /**
  * Removes common Markdown syntax while keeping readable text.
  *
+ * The content of inline code and fenced code is kept unchanged.
+ *
  * @param {string} str - The Markdown string.
  * @returns {string} The string with common Markdown markers removed.
  */

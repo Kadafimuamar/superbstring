@@ -346,6 +346,62 @@ test("removeMarkdown removes common lightweight markdown syntax", () => {
   assert.equal(superbString.removeMarkdown("plain text"), "plain text");
 });
 
+test("removeMarkdown keeps identifiers, URLs, math and code content", () => {
+  for (const text of [
+    "use snake_case_name here",
+    "https://x.com/a_b_c",
+    "2 * 3 * 4",
+    "2*3*4",
+    "unclosed **bold",
+    "\u043F\u0440\u0438\u0432\u0435\u0442_\u043C\u0438\u0440_\u0434\u0430",
+  ]) {
+    assert.equal(superbString.removeMarkdown(text), text);
+  }
+  assert.equal(superbString.removeMarkdown("```js\nconst a = 1;\n```"), "const a = 1;");
+  assert.equal(superbString.removeMarkdown("a\n~~~\n# b\n_c_\n~~~\nd"), "a\n# b\n_c_\nd");
+  assert.equal(superbString.removeMarkdown("`a_b_c` and **`x*y*z`**"), "a_b_c and x*y*z");
+  assert.equal(superbString.removeMarkdown("``a ` b``"), "a ` b");
+});
+
+test("removeMarkdown handles nested emphasis, links and rules", () => {
+  assert.equal(superbString.removeMarkdown("**bold _nested_ text** ***both***"), "bold nested text both");
+  assert.equal(superbString.removeMarkdown("**a*b**"), "a*b");
+  assert.equal(superbString.removeMarkdown("~~gone~~"), "gone");
+  assert.equal(superbString.removeMarkdown("[a](https://x.com/a_(b)) ![alt](i.png)"), "a alt");
+  assert.equal(superbString.removeMarkdown("a\n\n---\n\n- b"), "a\n\nb");
+});
+
+test("cleanup and extraction stay fast on repeated unclosed syntax", () => {
+  const count = 100000;
+  const cases = [
+    ["stripHtml", "<a"],
+    ["stripHtml", "<!--"],
+    ["extractEmails", "a"],
+    ["extractEmails", "a@"],
+    ["removeMarkdown", "["],
+    ["removeMarkdown", "[a]("],
+    ["removeMarkdown", " *a"],
+    ["removeMarkdown", "` ``"],
+  ].map(([name, unit]) => [name, unit.repeat(count)]);
+  cases.push(["removeMarkdown", "a" + " ".repeat(count) + "a"]);
+
+  for (const [name, input] of cases) {
+    const startedAt = Date.now();
+    superbString[name](input);
+    const elapsed = Date.now() - startedAt;
+    assert.ok(elapsed < 3000, `${name} took ${elapsed} ms on ${input.slice(0, 5)}`);
+  }
+});
+
+test("stripHtml and extractEmails keep their matching rules", () => {
+  assert.equal(superbString.stripHtml("a<!-- x > y --><b>c</b><!-- open"), "ac<!-- open");
+  assert.deepEqual(superbString.extractEmails("a@b.co1 c@d.e-f.org. @x.com g@h.com@i.com"), [
+    "a@b.co",
+    "c@d.e-f.org",
+    "g@h.com",
+  ]);
+});
+
 test("extractUrls returns http and https URLs without trailing punctuation", () => {
   assert.deepEqual(superbString.extractUrls("See https://example.com, then http://a.test/path?q=1."), [
     "https://example.com",
