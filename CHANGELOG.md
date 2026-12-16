@@ -6,6 +6,8 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [2.7.0]
+
 ### Added
 
 - ES module build alongside CommonJS, so bundlers can remove unused functions.
