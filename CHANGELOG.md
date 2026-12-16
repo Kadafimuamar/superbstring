@@ -6,6 +6,16 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [2.5.1]
+
+### Changed
+
+- Redesigned the README for usability and discovery.
+
+## [2.5.0]
+
+- Version bump only. No code changes since 2.4.0.
+
 ## [2.4.0]
 
 ### Added
