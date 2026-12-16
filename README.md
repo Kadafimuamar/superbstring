@@ -5,7 +5,7 @@ Prepare text for AI and search in JavaScript and TypeScript: strip HTML and Mark
 [![npm version](https://img.shields.io/npm/v/superbstring.svg)](https://www.npmjs.com/package/superbstring)
 [![npm weekly downloads](https://img.shields.io/npm/dw/superbstring.svg)](https://www.npmjs.com/package/superbstring)
 [![license: ISC](https://img.shields.io/npm/l/superbstring.svg)](LICENSE)
-[![TypeScript support](https://img.shields.io/badge/TypeScript-supported-blue.svg)](dist/index.d.ts)
+[![TypeScript support](https://img.shields.io/badge/TypeScript-supported-blue.svg)](#typescript-support)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](package.json)
 [![CI](https://github.com/sharjeelfaiq/superbstring/actions/workflows/ci.yml/badge.svg)](https://github.com/sharjeelfaiq/superbstring/actions/workflows/ci.yml)
 
@@ -36,7 +36,7 @@ npm install superbstring
 ## Quick Start
 
 ```javascript
-const {
+import {
   slugify,
   camelCase,
   extractEmails,
@@ -46,7 +46,8 @@ const {
   safeJsonParse,
   wordCount,
   sentenceCount,
-} = require("superbstring");
+} from "superbstring";
+// CommonJS also works: const { slugify } = require("superbstring");
 
 slugify("Hello, World!"); // "hello-world"
 camelCase("user profile-title"); // "userProfileTitle"
@@ -396,7 +397,7 @@ No. SuperbString has zero runtime dependencies.
 
 ### Does it work in Node.js?
 
-Yes. The package targets Node.js `>=16` and publishes CommonJS output.
+Yes. The package targets Node.js `>=16` and supports both `import` and `require`.
 
 ### Does it work with TypeScript?
 
@@ -408,11 +409,15 @@ Yes. It includes dependency-free helpers for prompt cleanup, Markdown/HTML clean
 
 ### Is it tree-shakeable?
 
-Not yet. The package ships CommonJS, so bundlers usually keep all of it, about 14 KB minified. ES module output is tracked in [#10](https://github.com/sharjeelfaiq/superbstring/issues/10).
+Yes. The package ships ES modules and CommonJS. Importing only `slugify` adds less than 1 KB to a minified bundle.
 
 ### Is it a sanitizer or parser?
 
 No. Utilities such as `stripHtml`, `removeMarkdown`, `sentenceCount`, and `chunkText` are lightweight text helpers, not security sanitizers, full parsers, or tokenizers.
+
+## Contributing
+
+Contributions are welcome. Start with the [contributing guide](CONTRIBUTING.md), the [roadmap](https://github.com/sharjeelfaiq/superbstring/issues/21), or a [good first issue](https://github.com/sharjeelfaiq/superbstring/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 
 ## Project Information
 

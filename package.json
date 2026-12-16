@@ -2,8 +2,24 @@
   "name": "superbstring",
   "version": "2.6.0",
   "description": "Zero-dependency text preparation for AI and search: token-aware chunking, HTML and Markdown cleanup, JSON extraction, and string utilities.",
+  "type": "commonjs",
   "main": "dist/index.js",
+  "module": "dist/esm/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./dist/index.js": "./dist/index.js",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
     "README.md",
@@ -11,7 +27,7 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc",
+    "build": "node scripts/build.js",
     "prepack": "npm run build",
     "test": "npm run build && node --test"
   },
