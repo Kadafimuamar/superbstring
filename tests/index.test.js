@@ -26,6 +26,7 @@ test("exports every documented public API", () => {
     "encodeUri",
     "extractCodeBlocks",
     "extractEmails",
+    "extractJson",
     "extractNumber",
     "extractText",
     "extractUrls",
@@ -570,4 +571,31 @@ test("safeJsonParse returns parsed JSON or fallback without throwing", () => {
   assert.equal(superbString.safeJsonParse("true"), true);
   assert.equal(superbString.safeJsonParse("{bad"), null);
   assert.equal(superbString.safeJsonParse("{bad", "fallback"), "fallback");
+});
+
+test("extractJson finds the first object or array in surrounding text", () => {
+  const { extractJson } = superbString;
+  assert.deepEqual(extractJson('Sure:\n```json\n{"a":1}\n```'), { a: 1 });
+  assert.deepEqual(extractJson('The answer is {"a":1}.'), { a: 1 });
+  assert.deepEqual(extractJson('{"text":"a } b \\" {","n":[1,-2.5e3,true,null,{}]} {"b":2}'), {
+    text: 'a } b " {',
+    n: [1, -2500, true, null, {}],
+  });
+  assert.deepEqual(extractJson('use {name} then [1, 2]'), [1, 2]);
+  assert.deepEqual(extractJson('broken {"a": {"b": 1}, oops'), { b: 1 });
+  assert.deepEqual(extractJson('{"a {"b":1}'), { b: 1 });
+});
+
+test("extractJson returns null when there is no valid object or array", () => {
+  for (const text of ["", "no json", "42", '"text"', "{a: 1}", "[1,]", '{"a":1', "[01]", '["a\nb"]']) {
+    assert.equal(superbString.extractJson(text), null);
+  }
+});
+
+test("extractJson stays fast on many unclosed brackets", () => {
+  for (const unit of ["{", "[", '{"a":', '["', '[","', "[1,"]) {
+    const startedAt = Date.now();
+    assert.equal(superbString.extractJson(unit.repeat(50000) + "x"), null);
+    assert.ok(Date.now() - startedAt < 3000, unit);
+  }
 });

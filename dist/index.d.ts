@@ -458,3 +458,13 @@ export declare const removeCodeBlocks: (str: string) => string;
  * @returns {unknown} Parsed JSON or the fallback value.
  */
 export declare const safeJsonParse: <T = unknown>(str: string, fallback?: T) => unknown | T;
+/**
+ * Finds and parses the first valid JSON object or array in a text, such as model output.
+ *
+ * Works with fenced code blocks and surrounding prose. It does not repair invalid JSON.
+ * The type parameter is not checked at runtime.
+ *
+ * @param {string} str - The text to search.
+ * @returns {unknown} The parsed object or array, or `null` when none is found.
+ */
+export declare const extractJson: <T = unknown>(str: string) => T | null;

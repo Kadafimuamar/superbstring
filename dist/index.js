@@ -1,7 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.zalgo = exports.alphabetize = exports.chunkText = exports.splitIntoParagraphs = exports.paraToSingleLine = exports.truncateWords = exports.truncate = exports.slugify = exports.reverse = exports.duplicate = exports.extractEmails = exports.extractUrls = exports.removeMarkdown = exports.stripHtml = exports.normalizeLineEndings = exports.normalizeWhitespace = exports.isSlug = exports.normalizeUnicode = exports.removeDuplicateLines = exports.sentenceCount = exports.charCount = exports.wordCount = exports.sentenceCase = exports.noCase = exports.toggleCase = exports.alternateCase2 = exports.alternateCase1 = exports.reverseTitleCase = exports.invertCase = exports.pathCase = exports.dotCase = exports.trainCase = exports.pascalSnakeCase = exports.constantCase = exports.upperCase = exports.lowerCase = exports.capitalize = exports.titleCase = exports.kebabCase = exports.snakeCase = exports.pascalCase = exports.camelCase = exports.removeAllSymbols = exports.removeAllSpaces = exports.removeExtraSpaces = exports.base64Decode = exports.compare = exports.base64Encode = exports.joinString = exports.splitString = void 0;
-exports.safeJsonParse = exports.removeCodeBlocks = exports.extractCodeBlocks = exports.getRandomCharacters = exports.getDummyText = exports.addSuffix = exports.addPrefix = exports.extractNumber = exports.extractText = exports.decodeUri = exports.encodeUri = exports.rotate13Deg = void 0;
+exports.extractJson = exports.safeJsonParse = exports.removeCodeBlocks = exports.extractCodeBlocks = exports.getRandomCharacters = exports.getDummyText = exports.addSuffix = exports.addPrefix = exports.extractNumber = exports.extractText = exports.decodeUri = exports.encodeUri = exports.rotate13Deg = void 0;
 /**
  * Replaces delimiter occurrences in a string with newline characters.
  *
@@ -1300,3 +1300,85 @@ const safeJsonParse = (str, fallback) => {
     }
 };
 exports.safeJsonParse = safeJsonParse;
+/**
+ * Finds where the JSON object or array at `start` ends.
+ *
+ * Every container seen is recorded in `ends`: its end index, or -1 when it is invalid.
+ * This lets the caller skip nested containers that were already checked.
+ */
+const scanJsonContainer = (str, start, ends) => {
+    const stack = [];
+    const string = /"[^"\\\u0000-\u001F]*(?:\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4})[^"\\\u0000-\u001F]*)*"/y;
+    const scalar = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+    const space = /[ \t\r\n]*/y;
+    const read = (pattern, index) => {
+        pattern.lastIndex = index;
+        return pattern.test(str) ? pattern.lastIndex : -1;
+    };
+    let index = start;
+    let expected = "value";
+    while (index !== -1) {
+        index = read(space, index);
+        const char = str.charAt(index);
+        const isObject = str.charAt(stack[stack.length - 1]) === "{";
+        if ((expected === "first" || expected === "next") && char === (isObject ? "}" : "]")) {
+            index++;
+            ends.set(stack.pop(), index);
+            if (stack.length === 0) {
+                return;
+            }
+            expected = "next";
+        }
+        else if (expected === "next") {
+            if (char !== ",") {
+                break;
+            }
+            index++;
+            expected = isObject ? "key" : "value";
+        }
+        else if (expected === "key" || (expected === "first" && isObject)) {
+            index = read(string, index);
+            if (index !== -1) {
+                index = read(space, index);
+                index = str.charAt(index) === ":" ? index + 1 : -1;
+            }
+            expected = "value";
+        }
+        else if (char === "{" || char === "[") {
+            stack.push(index);
+            index++;
+            expected = "first";
+        }
+        else {
+            index = read(char === '"' ? string : scalar, index);
+            expected = "next";
+        }
+    }
+    stack.forEach((open) => ends.set(open, -1));
+};
+/**
+ * Finds and parses the first valid JSON object or array in a text, such as model output.
+ *
+ * Works with fenced code blocks and surrounding prose. It does not repair invalid JSON.
+ * The type parameter is not checked at runtime.
+ *
+ * @param {string} str - The text to search.
+ * @returns {unknown} The parsed object or array, or `null` when none is found.
+ */
+const extractJson = (str) => {
+    const ends = new Map();
+    const containerStart = /[{[]/g;
+    let match = containerStart.exec(str);
+    while (match) {
+        if (!ends.has(match.index)) {
+            scanJsonContainer(str, match.index, ends);
+        }
+        const end = ends.get(match.index);
+        if (end !== -1) {
+            return JSON.parse(str.slice(match.index, end));
+        }
+        match = containerStart.exec(str);
+    }
+    return null;
+};
+exports.extractJson = extractJson;

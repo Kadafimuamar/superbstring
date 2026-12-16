@@ -1411,3 +1411,88 @@ export const safeJsonParse = <T = unknown>(
     return fallback === undefined ? null : fallback;
   }
 };
+
+/**
+ * Finds where the JSON object or array at `start` ends.
+ *
+ * Every container seen is recorded in `ends`: its end index, or -1 when it is invalid.
+ * This lets the caller skip nested containers that were already checked.
+ */
+const scanJsonContainer = (str: string, start: number, ends: Map<number, number>) => {
+  const stack: number[] = [];
+  const string = /"[^"\\\u0000-\u001F]*(?:\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4})[^"\\\u0000-\u001F]*)*"/y;
+  const scalar = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+  const space = /[ \t\r\n]*/y;
+  const read = (pattern: RegExp, index: number) => {
+    pattern.lastIndex = index;
+    return pattern.test(str) ? pattern.lastIndex : -1;
+  };
+
+  let index = start;
+  let expected: "value" | "first" | "key" | "next" = "value";
+
+  while (index !== -1) {
+    index = read(space, index);
+    const char = str.charAt(index);
+    const isObject = str.charAt(stack[stack.length - 1]) === "{";
+
+    if ((expected === "first" || expected === "next") && char === (isObject ? "}" : "]")) {
+      index++;
+      ends.set(stack.pop() as number, index);
+      if (stack.length === 0) {
+        return;
+      }
+      expected = "next";
+    } else if (expected === "next") {
+      if (char !== ",") {
+        break;
+      }
+      index++;
+      expected = isObject ? "key" : "value";
+    } else if (expected === "key" || (expected === "first" && isObject)) {
+      index = read(string, index);
+      if (index !== -1) {
+        index = read(space, index);
+        index = str.charAt(index) === ":" ? index + 1 : -1;
+      }
+      expected = "value";
+    } else if (char === "{" || char === "[") {
+      stack.push(index);
+      index++;
+      expected = "first";
+    } else {
+      index = read(char === '"' ? string : scalar, index);
+      expected = "next";
+    }
+  }
+
+  stack.forEach((open) => ends.set(open, -1));
+};
+
+/**
+ * Finds and parses the first valid JSON object or array in a text, such as model output.
+ *
+ * Works with fenced code blocks and surrounding prose. It does not repair invalid JSON.
+ * The type parameter is not checked at runtime.
+ *
+ * @param {string} str - The text to search.
+ * @returns {unknown} The parsed object or array, or `null` when none is found.
+ */
+export const extractJson = <T = unknown>(str: string): T | null => {
+  const ends = new Map<number, number>();
+  const containerStart = /[{[]/g;
+  let match = containerStart.exec(str);
+
+  while (match) {
+    if (!ends.has(match.index)) {
+      scanJsonContainer(str, match.index, ends);
+    }
+    const end = ends.get(match.index) as number;
+    if (end !== -1) {
+      return JSON.parse(str.slice(match.index, end));
+    }
+    match = containerStart.exec(str);
+  }
+
+  return null;
+};
