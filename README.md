@@ -1,6 +1,6 @@
 # SuperbString
 
-Zero-dependency JavaScript and TypeScript string utilities for cleanup, case conversion, extraction, encoding, and AI/RAG text preparation.
+Prepare text for AI and search in JavaScript and TypeScript: strip HTML and Markdown, split text into chunks that fit a token limit, and read JSON from model output. Zero dependencies.
 
 [![npm version](https://img.shields.io/npm/v/superbstring.svg)](https://www.npmjs.com/package/superbstring)
 [![npm weekly downloads](https://img.shields.io/npm/dw/superbstring.svg)](https://www.npmjs.com/package/superbstring)
@@ -13,14 +13,19 @@ Zero-dependency JavaScript and TypeScript string utilities for cleanup, case con
 
 ## Why SuperbString?
 
-- Zero runtime dependencies
-- TypeScript support with bundled declarations
-- CommonJS-friendly package output
-- AI, LLM, and RAG text-processing helpers
-- Case conversion utilities, including `case-string` migration APIs
-- Text cleanup, extraction, counting, encoding, and formatting helpers
-- Small, focused package contents
-- Maintained with tests, CI, changelog, security policy, and contribution docs
+- Splits text by characters or by tokens, using the tokenizer you already have
+- Removes Markdown without changing `snake_case` names, URLs, or code
+- Finds JSON inside model replies, fenced or inline
+- Cleanup, email extraction, and JSON search run in linear time on hostile input
+- Zero runtime dependencies, with TypeScript declarations included
+- Also includes case conversion, encoding, counting, and formatting helpers
+
+## When to use something else
+
+- Structure-aware splitting by headings or code syntax: `@langchain/textsplitters`
+- Repairing broken JSON: `jsonrepair`
+- Cleaning HTML for display in a browser: a security sanitizer such as `DOMPurify`
+- Only case conversion: `change-case`
 
 ## Installation
 
@@ -66,6 +71,34 @@ const block: CodeBlock = { language: "ts", code: "const ok = true;" };
 ```
 
 ## Common Use Cases
+
+### Split text to fit a token limit
+
+Pass your model's tokenizer as `length`. This example uses `js-tiktoken`, which you install separately.
+
+```javascript
+const { getEncoding } = require("js-tiktoken");
+const { chunkText, removeMarkdown } = require("superbstring");
+
+const encoder = getEncoding("cl100k_base");
+const markdown = "# Guide\n\nSet **max_tokens** before you send the request.";
+
+const chunks = chunkText(removeMarkdown(markdown), {
+  maxLength: 8,
+  overlap: 2,
+  length: (text) => encoder.encode(text).length,
+});
+// Every chunk is at most 8 tokens.
+```
+
+### Read JSON from a model reply
+
+```javascript
+const { extractJson } = require("superbstring");
+
+extractJson('Sure, here it is: {"answer":"yes"}. Anything else?'); // { answer: "yes" }
+extractJson("No JSON here"); // null
+```
 
 ### AI & LLM Text Processing
 
@@ -191,7 +224,9 @@ sentenceCount("One. Two! Three?"); // 3
 | Function | Description |
 | --- | --- |
 | `splitIntoParagraphs(str)` | Split text into trimmed, non-empty paragraphs. |
-| `chunkText(str, maxLength, overlap?)` | Split text into character-length chunks. |
+| `chunkText(str, maxLength, overlap?)` | Split text into chunks of at most `maxLength` characters. |
+| `chunkText(str, { maxLength, overlap?, length? })` | The same, measured by your own `length` function, for example in tokens. |
+| `extractJson(str)` | Parse the first valid JSON object or array in a text; return `null` when there is none. |
 | `truncateWords(str, maxWords, suffix?)` | Limit text by word count and append a suffix only when truncated. |
 | `extractCodeBlocks(str)` | Extract fenced Markdown code blocks as `{ language, code }` objects. |
 | `removeCodeBlocks(str)` | Remove fenced Markdown code blocks from prose. |
@@ -250,7 +285,7 @@ sentenceCount("One. Two! Three?"); // 3
 | `joinString(str)` | Replace newline characters with spaces. |
 | `duplicate(str, count?)` | Repeat a string. |
 | `reverse(str)` | Reverse UTF-16 code units. |
-| `truncate(str, length)` | Return `str.substring(0, length)`. |
+| `truncate(str, length)` | Keep at most `length` UTF-16 code units without splitting an emoji. |
 | `alphabetize(str)` | Sort space-separated words with `localeCompare`. |
 | `addPrefix(str, prefix)` | Add a prefix. |
 | `addSuffix(str, suffix)` | Add a suffix. |
@@ -273,6 +308,7 @@ sentenceCount("One. Two! Three?"); // 3
 
 | Type | Description |
 | --- | --- |
+| `ChunkTextOptions` | Options for `chunkText`: `{ maxLength: number; overlap?: number; length?: (text: string) => number }`. |
 | `CodeBlock` | Object returned by `extractCodeBlocks`: `{ language: string; code: string }`. |
 
 ## Migration Guide
@@ -337,7 +373,10 @@ const block: CodeBlock = { language: "js", code: "console.log(1);" };
 
 ## Behavior Notes
 
-- `chunkText` is character-length based, not token based.
+- `chunkText` counts characters unless you pass a `length` function.
+- `chunkText` throws a `TypeError` when the maximum length is missing or not a number. Fractions are rounded down, and 0 or less returns `[]`.
+- `chunkText` starts and ends chunks at whitespace where it can, so an overlap may be shorter than requested. A single character longer than `maxLength` is returned whole.
+- `extractJson` returns the first match, so a citation such as `[1]` before your data counts as an array. Types are not checked at runtime.
 - `stripHtml` removes tags for text cleanup; it is not a browser security sanitizer.
 - `removeMarkdown` is lightweight cleanup, not a full Markdown parser.
 - `safeJsonParse` does not repair invalid JSON.
@@ -369,7 +408,7 @@ Yes. It includes dependency-free helpers for prompt cleanup, Markdown/HTML clean
 
 ### Is it tree-shakeable?
 
-The package marks `"sideEffects": false` and exports pure utility functions, which helps modern bundlers remove unused code.
+Not yet. The package ships CommonJS, so bundlers usually keep all of it, about 14 KB minified. ES module output is tracked in [#10](https://github.com/sharjeelfaiq/superbstring/issues/10).
 
 ### Is it a sanitizer or parser?
 

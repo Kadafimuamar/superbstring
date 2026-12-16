@@ -6,6 +6,34 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+### Added
+
+- `chunkText` accepts an options object with a `length` function, so chunks can be measured in tokens.
+- `extractJson` finds and parses the first JSON object or array in a text.
+
+### Fixed
+
+- `chunkText` no longer hangs when the maximum length is missing or invalid. It throws a `TypeError`.
+- `chunkText` and `truncate` no longer split emoji and other surrogate pairs.
+- `chunkText` with `overlap` breaks at whitespace instead of inside words.
+- `removeMarkdown` keeps `snake_case` names, URLs, math, and code content unchanged.
+- `stripHtml`, `extractEmails`, and `removeMarkdown` no longer slow down sharply on long input with unclosed syntax.
+
+### Compatibility
+
+- `chunkText` results with `overlap` differ from earlier versions because chunks now follow word boundaries.
+- No runtime dependencies added.
+
+## [2.5.1]
+
+### Changed
+
+- Redesigned the README for usability and discovery.
+
+## [2.5.0]
+
+- Version bump only. No code changes since 2.4.0.
+
 ## [2.4.0]
 
 ### Added

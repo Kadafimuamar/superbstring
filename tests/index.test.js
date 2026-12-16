@@ -26,6 +26,7 @@ test("exports every documented public API", () => {
     "encodeUri",
     "extractCodeBlocks",
     "extractEmails",
+    "extractJson",
     "extractNumber",
     "extractText",
     "extractUrls",
@@ -346,6 +347,62 @@ test("removeMarkdown removes common lightweight markdown syntax", () => {
   assert.equal(superbString.removeMarkdown("plain text"), "plain text");
 });
 
+test("removeMarkdown keeps identifiers, URLs, math and code content", () => {
+  for (const text of [
+    "use snake_case_name here",
+    "https://x.com/a_b_c",
+    "2 * 3 * 4",
+    "2*3*4",
+    "unclosed **bold",
+    "\u043F\u0440\u0438\u0432\u0435\u0442_\u043C\u0438\u0440_\u0434\u0430",
+  ]) {
+    assert.equal(superbString.removeMarkdown(text), text);
+  }
+  assert.equal(superbString.removeMarkdown("```js\nconst a = 1;\n```"), "const a = 1;");
+  assert.equal(superbString.removeMarkdown("a\n~~~\n# b\n_c_\n~~~\nd"), "a\n# b\n_c_\nd");
+  assert.equal(superbString.removeMarkdown("`a_b_c` and **`x*y*z`**"), "a_b_c and x*y*z");
+  assert.equal(superbString.removeMarkdown("``a ` b``"), "a ` b");
+});
+
+test("removeMarkdown handles nested emphasis, links and rules", () => {
+  assert.equal(superbString.removeMarkdown("**bold _nested_ text** ***both***"), "bold nested text both");
+  assert.equal(superbString.removeMarkdown("**a*b**"), "a*b");
+  assert.equal(superbString.removeMarkdown("~~gone~~"), "gone");
+  assert.equal(superbString.removeMarkdown("[a](https://x.com/a_(b)) ![alt](i.png)"), "a alt");
+  assert.equal(superbString.removeMarkdown("a\n\n---\n\n- b"), "a\n\nb");
+});
+
+test("cleanup and extraction stay fast on repeated unclosed syntax", () => {
+  const count = 100000;
+  const cases = [
+    ["stripHtml", "<a"],
+    ["stripHtml", "<!--"],
+    ["extractEmails", "a"],
+    ["extractEmails", "a@"],
+    ["removeMarkdown", "["],
+    ["removeMarkdown", "[a]("],
+    ["removeMarkdown", " *a"],
+    ["removeMarkdown", "` ``"],
+  ].map(([name, unit]) => [name, unit.repeat(count)]);
+  cases.push(["removeMarkdown", "a" + " ".repeat(count) + "a"]);
+
+  for (const [name, input] of cases) {
+    const startedAt = Date.now();
+    superbString[name](input);
+    const elapsed = Date.now() - startedAt;
+    assert.ok(elapsed < 3000, `${name} took ${elapsed} ms on ${input.slice(0, 5)}`);
+  }
+});
+
+test("stripHtml and extractEmails keep their matching rules", () => {
+  assert.equal(superbString.stripHtml("a<!-- x > y --><b>c</b><!-- open"), "ac<!-- open");
+  assert.deepEqual(superbString.extractEmails("a@b.co1 c@d.e-f.org. @x.com g@h.com@i.com"), [
+    "a@b.co",
+    "c@d.e-f.org",
+    "g@h.com",
+  ]);
+});
+
 test("extractUrls returns http and https URLs without trailing punctuation", () => {
   assert.deepEqual(superbString.extractUrls("See https://example.com, then http://a.test/path?q=1."), [
     "https://example.com",
@@ -406,6 +463,90 @@ test("chunkText chunks by character length and prefers whitespace boundaries", (
   assert.deepEqual(superbString.chunkText("abcdef", 4, 10), ["abcd", "bcde", "cdef"]);
 });
 
+test("chunkText rejects invalid lengths instead of hanging", () => {
+  for (const value of [undefined, null, NaN, "abc", "10", {}]) {
+    assert.throws(() => superbString.chunkText("hello", value), TypeError);
+  }
+  assert.deepEqual(superbString.chunkText("hello", 0.5), []);
+  assert.deepEqual(superbString.chunkText("hello", -1), []);
+  assert.deepEqual(superbString.chunkText("abcde", 2.9), ["ab", "cd", "e"]);
+  assert.deepEqual(superbString.chunkText("one two", Infinity), ["one two"]);
+  assert.deepEqual(superbString.chunkText("abcdef", 4, NaN), ["abcd", "ef"]);
+});
+
+test("chunkText overlaps on word boundaries", () => {
+  assert.deepEqual(superbString.chunkText("hello wonderful world", 10, 4), ["hello", "wonderful", "world"]);
+  assert.deepEqual(superbString.chunkText("one two three four", 9, 4), ["one two", "two three", "four"]);
+  assert.deepEqual(superbString.chunkText("aaa bbb ccccccccc", 10, 5), ["aaa bbb", "ccccccccc"]);
+});
+
+test("chunkText and truncate never split a surrogate pair", () => {
+  const wave = "\u{1F44B}";
+  assert.equal(superbString.truncate(wave + wave, 1), "");
+  assert.equal(superbString.truncate(wave + wave, 2), wave);
+  assert.equal(superbString.truncate(wave + wave, 3), wave);
+  assert.deepEqual(superbString.chunkText(wave.repeat(3), 3), [wave, wave, wave]);
+  assert.deepEqual(superbString.chunkText(wave.repeat(3), 3, 1), [wave, wave, wave]);
+  assert.deepEqual(superbString.chunkText(wave.repeat(2), 1), [wave, wave]);
+});
+
+test("chunkText keeps its limits for many inputs", () => {
+  const inputs = [
+    "The quick brown fox jumps over the lazy dog. ".repeat(5),
+    "  lead\n\nand   trail \t ",
+    "\u{1F44B}a \u{1F680}\u{1F680}\u{1F680} b".repeat(4),
+    "abcdefghijklmnopqrstuvwxyz",
+    "\u041F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440\r\n".repeat(4),
+  ];
+  // Counts a word as one token per three characters, like a rough tokenizer.
+  const tokens = (text) => (text.match(/\S{1,3}/g) || []).length;
+
+  for (const input of inputs) {
+    const words = input.match(/\S+/g);
+    for (let maxLength = 2; maxLength <= 30; maxLength++) {
+      for (const overlap of [0, 1, 5, maxLength]) {
+        for (const length of [undefined, tokens]) {
+          const chunks = superbString.chunkText(input, { maxLength, overlap, length });
+          for (const chunk of chunks) {
+            assert.ok((length ? length(chunk) : chunk.length) <= maxLength);
+            assert.equal(chunk, chunk.trim());
+            assert.doesNotThrow(() => encodeURIComponent(chunk));
+          }
+          if (overlap === 0) {
+            assert.equal(chunks.join("").replace(/\s/g, ""), words.join(""));
+          }
+          for (const word of words.filter((item) => item.length <= maxLength)) {
+            assert.ok(length || chunks.some((chunk) => chunk.includes(word)));
+          }
+        }
+      }
+    }
+  }
+});
+
+test("chunkText accepts a custom length function", () => {
+  const words = (text) => (text.match(/\S+/g) || []).length;
+  assert.deepEqual(
+    superbString.chunkText("one two three four five", { maxLength: 2, length: words }),
+    ["one two", "three four", "five"]
+  );
+  assert.deepEqual(
+    superbString.chunkText("one two three four", { maxLength: 2, overlap: 1, length: words }),
+    ["one two", "two three", "three four"]
+  );
+  assert.deepEqual(superbString.chunkText("one two three four", { maxLength: 7 }), ["one two", "three", "four"]);
+
+  let calls = 0;
+  superbString.chunkText("word ".repeat(10000), {
+    maxLength: 100,
+    length: (text) => {
+      calls++;
+      return words(text);
+    },
+  });
+  assert.ok(calls < 100 * 20, `expected few length calls, got ${calls}`);
+});
+
 test("extractCodeBlocks returns fenced markdown code blocks", () => {
   assert.deepEqual(
     superbString.extractCodeBlocks("```js\nconsole.log(1);\n```\ntext\n```\nraw\n```"),
@@ -430,4 +571,31 @@ test("safeJsonParse returns parsed JSON or fallback without throwing", () => {
   assert.equal(superbString.safeJsonParse("true"), true);
   assert.equal(superbString.safeJsonParse("{bad"), null);
   assert.equal(superbString.safeJsonParse("{bad", "fallback"), "fallback");
+});
+
+test("extractJson finds the first object or array in surrounding text", () => {
+  const { extractJson } = superbString;
+  assert.deepEqual(extractJson('Sure:\n```json\n{"a":1}\n```'), { a: 1 });
+  assert.deepEqual(extractJson('The answer is {"a":1}.'), { a: 1 });
+  assert.deepEqual(extractJson('{"text":"a } b \\" {","n":[1,-2.5e3,true,null,{}]} {"b":2}'), {
+    text: 'a } b " {',
+    n: [1, -2500, true, null, {}],
+  });
+  assert.deepEqual(extractJson('use {name} then [1, 2]'), [1, 2]);
+  assert.deepEqual(extractJson('broken {"a": {"b": 1}, oops'), { b: 1 });
+  assert.deepEqual(extractJson('{"a {"b":1}'), { b: 1 });
+});
+
+test("extractJson returns null when there is no valid object or array", () => {
+  for (const text of ["", "no json", "42", '"text"', "{a: 1}", "[1,]", '{"a":1', "[01]", '["a\nb"]']) {
+    assert.equal(superbString.extractJson(text), null);
+  }
+});
+
+test("extractJson stays fast on many unclosed brackets", () => {
+  for (const unit of ["{", "[", '{"a":', '["', '[","', "[1,"]) {
+    const startedAt = Date.now();
+    assert.equal(superbString.extractJson(unit.repeat(50000) + "x"), null);
+    assert.ok(Date.now() - startedAt < 3000, unit);
+  }
 });

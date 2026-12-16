@@ -470,31 +470,241 @@ export const normalizeLineEndings = (
  * @returns {string} The text with HTML tags removed.
  */
 export const stripHtml = (str: string) => {
-  const htmlFreeStr = str.replace(/<!--[\s\S]*?-->|<\/?[A-Za-z][^>]*>/g, "");
-  return htmlFreeStr;
+  // Scans once instead of using one regular expression, which is quadratic on unclosed tags.
+  let htmlFreeStr = "";
+  let copiedTo = 0;
+  let index = str.indexOf("<");
+  let hasCommentEnd = true;
+
+  while (index !== -1) {
+    let end = -1;
+    if (hasCommentEnd && str.startsWith("<!--", index)) {
+      const commentEnd = str.indexOf("-->", index + 4);
+      hasCommentEnd = commentEnd !== -1;
+      end = hasCommentEnd ? commentEnd + 3 : -1;
+    } else if (/^<\/?[A-Za-z]/.test(str.slice(index, index + 3))) {
+      const tagEnd = str.indexOf(">", index + 2);
+      if (tagEnd === -1) {
+        break;
+      }
+      end = tagEnd + 1;
+    }
+
+    if (end !== -1) {
+      htmlFreeStr += str.slice(copiedTo, index);
+      copiedTo = end;
+    }
+    index = str.indexOf("<", end === -1 ? index + 1 : end);
+  }
+
+  return htmlFreeStr + str.slice(copiedTo);
+};
+
+const isMarkdownWordChar = (char: string) => {
+  return (
+    char !== "" &&
+    !/[\s!-/:-@[-^`{-~\u00A1-\u00BF\u2000-\u206F\u3000-\u303F\uE000-\uF8FF]/.test(char)
+  );
+};
+
+// Removes matched emphasis and strikethrough markers from one line in a single pass.
+const removeEmphasis = (line: string) => {
+  type Opener = { end: number; count: number; size: number; canClose: boolean };
+  const removed: boolean[] = [];
+  const openers: { [marker: string]: Opener[] } = { "*": [], _: [], "~": [] };
+  const markerRuns = /\*+|_+|~+/g;
+  let match = markerRuns.exec(line);
+
+  while (match) {
+    const marker = match[0].charAt(0);
+    const start = match.index;
+    const end = start + match[0].length;
+    const before = line.charAt(start - 1);
+    const after = line.charAt(end);
+    const isInsideWord =
+      marker === "_"
+        ? isMarkdownWordChar(before) && isMarkdownWordChar(after)
+        : marker === "*" && /\d/.test(before) && /\d/.test(after);
+    const isMarker = !isInsideWord && (marker !== "~" || match[0].length === 2);
+    const canOpen =
+      isMarker &&
+      /\S/.test(after) &&
+      (marker !== "_" || !isMarkdownWordChar(before));
+    const canClose =
+      isMarker &&
+      /\S/.test(before) &&
+      (marker !== "_" || !isMarkdownWordChar(after));
+    const size = match[0].length;
+    let remaining = size;
+
+    if (canClose) {
+      const stack = openers[marker];
+      // CommonMark rule of three: keeps the inner "*" of "**a*b**" as text.
+      const isPair = (opener: Opener) =>
+        !(canOpen || opener.canClose) ||
+        (opener.size + size) % 3 !== 0 ||
+        size % 3 === 0;
+
+      while (remaining > 0) {
+        // Mismatches are rare, so a short look back keeps this linear.
+        const lowest = Math.max(0, stack.length - 8);
+        let position = stack.length - 1;
+        while (position >= lowest && !isPair(stack[position])) {
+          position--;
+        }
+        if (position < lowest) {
+          break;
+        }
+        stack.length = position + 1;
+        const opener = stack[position];
+        const count = Math.min(remaining, opener.count);
+        for (let offset = 0; offset < count; offset++) {
+          removed[opener.end - 1 - offset] = true;
+          removed[end - remaining + offset] = true;
+        }
+        opener.end -= count;
+        opener.count -= count;
+        remaining -= count;
+        if (opener.count === 0) {
+          stack.pop();
+        }
+      }
+    }
+
+    if (canOpen && remaining > 0) {
+      openers[marker].push({ end, count: remaining, size, canClose });
+    }
+    match = markerRuns.exec(line);
+  }
+
+  return line
+    .split("")
+    .filter((_, index) => !removed[index])
+    .join("");
 };
 
 /**
  * Removes common Markdown syntax while keeping readable text.
  *
+ * The content of inline code and fenced code is kept unchanged.
+ *
  * @param {string} str - The Markdown string.
  * @returns {string} The string with common Markdown markers removed.
  */
 export const removeMarkdown = (str: string) => {
-  const markdownFreeStr = str
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/^\s*>\s?/gm, "")
-    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, "")
-    .replace(/(\*\*|__)(.*?)\1/g, "$2")
-    .replace(/(\*|_)(.*?)\1/g, "$2")
-    .replace(/~~(.*?)~~/g, "$1")
-    .replace(/^\s*[-*_]{3,}\s*$/gm, "")
-    .replace(/[ \t]+\n/g, "\n")
+  // Code is swapped for placeholders so that later steps cannot change it.
+  let placeholder = 0xe000;
+  while (placeholder < 0xf8ff && str.includes(String.fromCharCode(placeholder))) {
+    placeholder++;
+  }
+  const mark = String.fromCharCode(placeholder);
+  const codes: string[] = [];
+  const hideCode = (code: string) => mark + (codes.push(code) - 1) + mark;
+
+  const lines: string[] = [];
+  const sourceLines = str.split("\n");
+  for (let index = 0; index < sourceLines.length; index++) {
+    const fence = /^(\s*(?:(?:[-*+]|\d+\.)\s+)?)(`{3,}|~{3,})(.*)/.exec(sourceLines[index]);
+    if (!fence || (fence[2].charAt(0) === "`" && fence[3].includes("`"))) {
+      lines.push(sourceLines[index]);
+      continue;
+    }
+
+    const code: string[] = [];
+    for (index++; index < sourceLines.length; index++) {
+      const line = sourceLines[index].trim();
+      if (
+        line.length >= fence[2].length &&
+        line === fence[2].charAt(0).repeat(line.length)
+      ) {
+        break;
+      }
+      code.push(sourceLines[index]);
+    }
+    lines.push(fence[1] + hideCode(code.join("\n")));
+  }
+
+  // Pairs each run of backticks with the next run of the same length in its paragraph.
+  const prose = lines.join("\n");
+  const runs: { start: number; end: number; paragraph: number; next: number }[] = [];
+  const runPattern = /`+|\n[^\S\n]*(?=\n)/g;
+  let paragraph = 0;
+  let run = runPattern.exec(prose);
+  while (run) {
+    if (run[0].charAt(0) === "\n") {
+      paragraph++;
+    } else {
+      runs.push({ start: run.index, end: run.index + run[0].length, paragraph, next: -1 });
+    }
+    run = runPattern.exec(prose);
+  }
+  const nextByLength: { [length: number]: number } = {};
+  for (let index = runs.length - 1; index >= 0; index--) {
+    const length = runs[index].end - runs[index].start;
+    const next = nextByLength[length];
+    if (next !== undefined && runs[next].paragraph === runs[index].paragraph) {
+      runs[index].next = next;
+    }
+    nextByLength[length] = index;
+  }
+  let text = "";
+  let copiedTo = 0;
+  for (let index = 0; index < runs.length; index++) {
+    const next = runs[index].next;
+    if (next !== -1) {
+      text += prose.slice(copiedTo, runs[index].start);
+      text += hideCode(prose.slice(runs[index].end, runs[next].start));
+      copiedTo = runs[next].end;
+      index = next;
+    }
+  }
+  text += prose.slice(copiedTo);
+
+  const linkTarget = "\\((?!\\))[^()]*(?:\\([^()]*\\)[^()]*)*\\)";
+  text = text
+    .replace(new RegExp("!\\[([^\\[\\]]*)\\]" + linkTarget, "g"), "$1")
+    .replace(new RegExp("\\[([^\\[\\]]+)\\]" + linkTarget, "g"), "$1");
+
+  const output: string[] = [];
+  let skipBlankLines = false;
+  let keptLines = 0;
+  for (const sourceLine of text.split("\n")) {
+    const line = sourceLine
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^\s*>\s?/, "")
+      .replace(/^\s*(?:[-*+]|\d+\.)\s+/, "");
+    const isRule = /^[-*_]{3,}$/.test(line.trim());
+
+    if (skipBlankLines && line.trim() === "") {
+      continue;
+    }
+    skipBlankLines = isRule;
+
+    // Blank lines before a quote, list item or rule are dropped.
+    if (isRule || /^\s*(?:>|(?:[-*+]|\d+\.)\s)/.test(sourceLine)) {
+      while (output.length > keptLines && output[output.length - 1] === "") {
+        output.pop();
+      }
+    }
+
+    if (isRule && keptLines > 0 && keptLines === output.length) {
+      continue;
+    }
+
+    let end = line.length;
+    while (end > 0 && /[ \t]/.test(line.charAt(end - 1))) {
+      end--;
+    }
+    output.push(isRule ? "" : removeEmphasis(line.slice(0, end)));
+    if (isRule) {
+      keptLines = output.length;
+    }
+  }
+
+  return output
+    .join("\n")
+    .replace(new RegExp(mark + "(\\d+)" + mark, "g"), (_, index) => codes[Number(index)])
     .trim();
-  return markdownFreeStr;
 };
 
 const trimTrailingUrlPunctuation = (url: string) => {
@@ -521,7 +731,39 @@ export const extractUrls = (str: string) => {
  * @returns {string[]} A list of email addresses.
  */
 export const extractEmails = (str: string): string[] => {
-  const emails = str.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || [];
+  // Expands outwards from each "@" so long text without one stays cheap.
+  const emails: string[] = [];
+  let searchFrom = 0;
+  let at = str.indexOf("@");
+
+  while (at !== -1) {
+    let start = at;
+    while (start > searchFrom && /[A-Z0-9._%+-]/i.test(str.charAt(start - 1))) {
+      start--;
+    }
+
+    let domainEnd = at + 1;
+    let emailEnd = -1;
+    let dot = -1;
+    while (/[A-Z0-9.-]/i.test(str.charAt(domainEnd))) {
+      const char = str.charAt(domainEnd);
+      if (char === ".") {
+        dot = domainEnd > at + 1 ? domainEnd : -1;
+      } else if (!/[A-Z]/i.test(char)) {
+        dot = -1;
+      } else if (dot !== -1 && domainEnd - dot >= 2) {
+        emailEnd = domainEnd + 1;
+      }
+      domainEnd++;
+    }
+
+    if (start < at && emailEnd !== -1) {
+      emails.push(str.slice(start, emailEnd));
+      searchFrom = emailEnd;
+    }
+    at = str.indexOf("@", at + 1);
+  }
+
   return emails;
 };
 
@@ -561,8 +803,15 @@ export const slugify = (str: string) => {
   return slugifiedStr;
 };
 
+const splitsSurrogatePair = (str: string, index: number) => {
+  return (
+    /[\uD800-\uDBFF]/.test(str.charAt(index - 1)) &&
+    /[\uDC00-\uDFFF]/.test(str.charAt(index))
+  );
+};
+
 /**
- * Truncates a string to a specified length.
+ * Truncates a string to a specified length without splitting a surrogate pair.
  *
  * @param {string} str - The string to be truncated.
  * @param {number} length - The maximum length of the truncated string.
@@ -570,7 +819,9 @@ export const slugify = (str: string) => {
  */
 export const truncate = (str: string, length: number) => {
   const truncatedStr = str.substring(0, length);
-  return truncatedStr;
+  return splitsSurrogatePair(str, truncatedStr.length)
+    ? truncatedStr.slice(0, -1)
+    : truncatedStr;
 };
 
 /**
@@ -625,61 +876,187 @@ export const splitIntoParagraphs = (str: string) => {
   return paragraphs;
 };
 
+export type ChunkTextOptions = {
+  /** Maximum chunk length, in the unit returned by `length`. */
+  maxLength: number;
+  /** Maximum length shared by neighbouring chunks. Defaults to 0. */
+  overlap?: number;
+  /** Measures text, for example in tokens. Defaults to the number of UTF-16 code units. */
+  length?: (text: string) => number;
+};
+
 /**
- * Splits text into character-length chunks, preferring whitespace breaks.
+ * Splits text into chunks, preferring whitespace breaks and never splitting a surrogate pair.
+ *
+ * A single character that is longer than `maxLength` is returned whole in its own chunk.
  *
  * @param {string} str - The input text.
- * @param {number} maxLength - Maximum chunk length.
- * @param {number} [overlap=0] - Number of characters to overlap between chunks.
+ * @param {number | ChunkTextOptions} maxLengthOrOptions - Maximum chunk length, or an options object.
+ * @param {number} [overlap=0] - Maximum overlap between chunks. Ignored when an options object is passed.
  * @returns {string[]} Text chunks.
+ * @throws {TypeError} When the maximum length is not a number.
  */
 export const chunkText = (
   str: string,
-  maxLength: number,
+  maxLengthOrOptions: number | ChunkTextOptions,
   overlap: number = 0
-) => {
-  if (maxLength <= 0 || str.length === 0) {
+): string[] => {
+  const options: ChunkTextOptions =
+    typeof maxLengthOrOptions === "object" && maxLengthOrOptions !== null
+      ? maxLengthOrOptions
+      : { maxLength: maxLengthOrOptions, overlap };
+
+  if (typeof options.maxLength !== "number" || Number.isNaN(options.maxLength)) {
+    throw new TypeError("chunkText: maxLength must be a number");
+  }
+
+  const measure = options.length;
+  const maxLength = Math.floor(options.maxLength);
+  const maxOverlap = Math.max(
+    0,
+    Math.min(Math.floor(options.overlap || 0), maxLength - 1)
+  );
+
+  if (maxLength <= 0) {
     return [];
   }
 
-  const safeOverlap = Math.max(0, Math.min(overlap, maxLength - 1));
-  const chunks: string[] = [];
+  const isSpace = (index: number) => /\s/.test(str.charAt(index));
+  const fits = (from: number, to: number, limit: number) =>
+    measure ? measure(str.slice(from, to)) <= limit : to - from <= limit;
 
-  if (safeOverlap > 0) {
-    const step = maxLength - safeOverlap;
-    for (let index = 0; index < str.length; index += step) {
-      const chunk = str.slice(index, index + maxLength).trim();
-      if (chunk.length > 0) {
-        chunks.push(chunk);
-      }
-      if (index + maxLength >= str.length) {
-        break;
-      }
-    }
-    return chunks;
+  let textEnd = str.length;
+  while (textEnd > 0 && isSpace(textEnd - 1)) {
+    textEnd--;
   }
 
-  let remaining = str.trim();
-  while (remaining.length > 0) {
-    if (remaining.length <= maxLength) {
-      chunks.push(remaining);
-      break;
+  const skipSpaces = (index: number) => {
+    while (index < textEnd && isSpace(index)) {
+      index++;
+    }
+    return index;
+  };
+
+  // Measuring can be slow, so search outwards from the size of the previous chunk.
+  let sizeGuess = Math.min(maxLength * 4, textEnd);
+  const findLongestFit = (from: number) => {
+    if (!measure) {
+      return Math.min(from + maxLength, textEnd);
     }
 
-    let splitAt = maxLength;
-    const nextChar = remaining.charAt(maxLength);
-    if (!/\s/.test(nextChar)) {
-      const whitespaceIndex = remaining.slice(0, maxLength + 1).search(/\s+\S*$/);
-      if (whitespaceIndex > 0) {
-        splitAt = whitespaceIndex;
+    let low = from;
+    let high = Math.min(from + sizeGuess, textEnd);
+    while (fits(from, high, maxLength)) {
+      if (high === textEnd) {
+        return textEnd;
+      }
+      low = high;
+      high = Math.min(from + (high - from) * 2, textEnd);
+    }
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2);
+      if (fits(from, middle, maxLength)) {
+        low = middle;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  };
+
+  // Moves a cut back to the last whitespace, or off the middle of a surrogate pair.
+  const alignCut = (from: number, cut: number) => {
+    if (cut >= textEnd) {
+      return textEnd;
+    }
+    if (isSpace(cut)) {
+      while (isSpace(cut - 1)) {
+        cut--;
+      }
+      return cut;
+    }
+
+    let space = cut - 1;
+    while (space > from && !isSpace(space)) {
+      space--;
+    }
+    while (space > from && isSpace(space - 1)) {
+      space--;
+    }
+    if (space > from) {
+      return space;
+    }
+
+    const safeCut = splitsSurrogatePair(str, cut) ? cut - 1 : cut;
+    if (safeCut > from) {
+      return safeCut;
+    }
+    return from + (splitsSurrogatePair(str, from + 1) ? 2 : 1);
+  };
+
+  const findOverlapStart = (from: number, end: number) => {
+    let low = measure ? from : Math.max(from, end - maxOverlap);
+    let high = end;
+    while (measure && low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (fits(middle, end, maxOverlap)) {
+        high = middle;
+      } else {
+        low = middle + 1;
       }
     }
 
-    const chunk = remaining.slice(0, splitAt).trim();
-    if (chunk.length > 0) {
-      chunks.push(chunk);
+    let start = low;
+    if (start > from && !isSpace(start) && !isSpace(start - 1)) {
+      let wordStart = start;
+      while (wordStart < end && !isSpace(wordStart)) {
+        wordStart++;
+      }
+      // Inside one unbroken run of text there is no word boundary to prefer.
+      const endsMidWord = wordStart === end && end < textEnd && !isSpace(end);
+      if (!endsMidWord) {
+        start = wordStart;
+      }
     }
-    remaining = remaining.slice(splitAt).trim();
+    if (splitsSurrogatePair(str, start)) {
+      start++;
+    }
+    return skipSpaces(start);
+  };
+
+  const chunks: string[] = [];
+  let start = skipSpaces(0);
+  let previousEnd = start;
+
+  while (start < textEnd) {
+    let end = alignCut(start, findLongestFit(start));
+
+    // Some tokenizers count a shorter text as longer, so check the final cut.
+    while (measure && !fits(start, end, maxLength)) {
+      const shorter = alignCut(start, end - 1);
+      if (shorter >= end) {
+        break;
+      }
+      end = shorter;
+    }
+
+    if (end <= previousEnd && start < previousEnd) {
+      // The overlap left no room for new text, so continue without it.
+      start = skipSpaces(previousEnd);
+      continue;
+    }
+
+    chunks.push(str.slice(start, end));
+    sizeGuess = Math.max(1, end - start);
+    previousEnd = end;
+
+    if (end >= textEnd) {
+      break;
+    }
+    start = maxOverlap > 0 ? findOverlapStart(start, end) : skipSpaces(end);
+    if (start >= end) {
+      start = skipSpaces(end);
+    }
   }
 
   return chunks;
@@ -1033,4 +1410,89 @@ export const safeJsonParse = <T = unknown>(
   } catch (error) {
     return fallback === undefined ? null : fallback;
   }
+};
+
+/**
+ * Finds where the JSON object or array at `start` ends.
+ *
+ * Every container seen is recorded in `ends`: its end index, or -1 when it is invalid.
+ * This lets the caller skip nested containers that were already checked.
+ */
+const scanJsonContainer = (str: string, start: number, ends: Map<number, number>) => {
+  const stack: number[] = [];
+  const string = /"[^"\\\u0000-\u001F]*(?:\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4})[^"\\\u0000-\u001F]*)*"/y;
+  const scalar = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+  const space = /[ \t\r\n]*/y;
+  const read = (pattern: RegExp, index: number) => {
+    pattern.lastIndex = index;
+    return pattern.test(str) ? pattern.lastIndex : -1;
+  };
+
+  let index = start;
+  let expected: "value" | "first" | "key" | "next" = "value";
+
+  while (index !== -1) {
+    index = read(space, index);
+    const char = str.charAt(index);
+    const isObject = str.charAt(stack[stack.length - 1]) === "{";
+
+    if ((expected === "first" || expected === "next") && char === (isObject ? "}" : "]")) {
+      index++;
+      ends.set(stack.pop() as number, index);
+      if (stack.length === 0) {
+        return;
+      }
+      expected = "next";
+    } else if (expected === "next") {
+      if (char !== ",") {
+        break;
+      }
+      index++;
+      expected = isObject ? "key" : "value";
+    } else if (expected === "key" || (expected === "first" && isObject)) {
+      index = read(string, index);
+      if (index !== -1) {
+        index = read(space, index);
+        index = str.charAt(index) === ":" ? index + 1 : -1;
+      }
+      expected = "value";
+    } else if (char === "{" || char === "[") {
+      stack.push(index);
+      index++;
+      expected = "first";
+    } else {
+      index = read(char === '"' ? string : scalar, index);
+      expected = "next";
+    }
+  }
+
+  stack.forEach((open) => ends.set(open, -1));
+};
+
+/**
+ * Finds and parses the first valid JSON object or array in a text, such as model output.
+ *
+ * Works with fenced code blocks and surrounding prose. It does not repair invalid JSON.
+ * The type parameter is not checked at runtime.
+ *
+ * @param {string} str - The text to search.
+ * @returns {unknown} The parsed object or array, or `null` when none is found.
+ */
+export const extractJson = <T = unknown>(str: string): T | null => {
+  const ends = new Map<number, number>();
+  const containerStart = /[{[]/g;
+  let match = containerStart.exec(str);
+
+  while (match) {
+    if (!ends.has(match.index)) {
+      scanJsonContainer(str, match.index, ends);
+    }
+    const end = ends.get(match.index) as number;
+    if (end !== -1) {
+      return JSON.parse(str.slice(match.index, end));
+    }
+    match = containerStart.exec(str);
+  }
+
+  return null;
 };

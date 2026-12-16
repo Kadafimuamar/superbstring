@@ -263,6 +263,8 @@ export declare const stripHtml: (str: string) => string;
 /**
  * Removes common Markdown syntax while keeping readable text.
  *
+ * The content of inline code and fenced code is kept unchanged.
+ *
  * @param {string} str - The Markdown string.
  * @returns {string} The string with common Markdown markers removed.
  */
@@ -303,7 +305,7 @@ export declare const reverse: (str: string) => string;
  */
 export declare const slugify: (str: string) => string;
 /**
- * Truncates a string to a specified length.
+ * Truncates a string to a specified length without splitting a surrogate pair.
  *
  * @param {string} str - The string to be truncated.
  * @param {number} length - The maximum length of the truncated string.
@@ -333,15 +335,26 @@ export declare const paraToSingleLine: (str: string) => string;
  * @returns {string[]} Paragraphs from the text.
  */
 export declare const splitIntoParagraphs: (str: string) => string[];
+export type ChunkTextOptions = {
+    /** Maximum chunk length, in the unit returned by `length`. */
+    maxLength: number;
+    /** Maximum length shared by neighbouring chunks. Defaults to 0. */
+    overlap?: number;
+    /** Measures text, for example in tokens. Defaults to the number of UTF-16 code units. */
+    length?: (text: string) => number;
+};
 /**
- * Splits text into character-length chunks, preferring whitespace breaks.
+ * Splits text into chunks, preferring whitespace breaks and never splitting a surrogate pair.
+ *
+ * A single character that is longer than `maxLength` is returned whole in its own chunk.
  *
  * @param {string} str - The input text.
- * @param {number} maxLength - Maximum chunk length.
- * @param {number} [overlap=0] - Number of characters to overlap between chunks.
+ * @param {number | ChunkTextOptions} maxLengthOrOptions - Maximum chunk length, or an options object.
+ * @param {number} [overlap=0] - Maximum overlap between chunks. Ignored when an options object is passed.
  * @returns {string[]} Text chunks.
+ * @throws {TypeError} When the maximum length is not a number.
  */
-export declare const chunkText: (str: string, maxLength: number, overlap?: number) => string[];
+export declare const chunkText: (str: string, maxLengthOrOptions: number | ChunkTextOptions, overlap?: number) => string[];
 /**
  * Alphabetizes the words in a given string.
  *
@@ -445,3 +458,13 @@ export declare const removeCodeBlocks: (str: string) => string;
  * @returns {unknown} Parsed JSON or the fallback value.
  */
 export declare const safeJsonParse: <T = unknown>(str: string, fallback?: T) => unknown | T;
+/**
+ * Finds and parses the first valid JSON object or array in a text, such as model output.
+ *
+ * Works with fenced code blocks and surrounding prose. It does not repair invalid JSON.
+ * The type parameter is not checked at runtime.
+ *
+ * @param {string} str - The text to search.
+ * @returns {unknown} The parsed object or array, or `null` when none is found.
+ */
+export declare const extractJson: <T = unknown>(str: string) => T | null;
