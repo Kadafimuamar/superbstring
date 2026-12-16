@@ -6,6 +6,8 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [2.6.0]
+
 ### Added
 
 - `chunkText` accepts an options object with a `length` function, so chunks can be measured in tokens.
